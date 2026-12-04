@@ -1020,7 +1020,7 @@ terminals without one come last."
                                               'face 'shadow)
                                              name)
                                      name)))
-                           sorted))))))))
+                           sorted)))))))
 
 (use-package tabspaces
   :ensure t
