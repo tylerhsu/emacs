@@ -971,9 +971,23 @@ entry waits until the terminal is there; TRIES counts the attempts."
   :config
   (add-to-list 'project-switch-commands '(ghostel-project "Ghostel") t))
 
+(defun tyler/ghostel-project-slot (buffer)
+  "Return N such that ` N (`ghostel-project' N) reaches BUFFER, or nil.
+That is BUFFER's instance number, when it is one of this project's
+`ghostel-project' terminals; a terminal that merely cd'd into the project
+has none."
+  (let ((identity (buffer-local-value 'ghostel-identity buffer))
+        (root (project-root (project-current t))))
+    (and (ghostel-identity-match-p
+          `((kind . term) (project-root . ,(ghostel--normalize-root root)))
+          identity)
+         (or (alist-get 'instance identity) 1))))
+
 (defun tyler/ghostel-project-buffers ()
   "Pick one of the current project's ghostel terminals, with preview.
-Like `ghostel-project-list-buffers', but with consult."
+Like `ghostel-project-list-buffers', but with consult.  Each terminal is
+shown after its number N, the one ` N switches to, and sorted by it;
+terminals without one come last."
   (interactive)
   (require 'consult)
   (require 'ghostel-project)
@@ -984,12 +998,29 @@ Like `ghostel-project-list-buffers', but with consult."
                :category 'buffer
                :state    #'consult--buffer-state
                :default  t
-               :items    (lambda ()
-                           (let ((terminals (ghostel-project-buffer-list)))
-                             (consult--buffer-query
-                              :predicate (lambda (b) (memq b terminals))
-                              :sort 'visibility
-                              :as #'buffer-name)))))))
+               :items
+               (lambda ()
+                 (let* ((slots (mapcar (lambda (b)
+                                         (cons b (tyler/ghostel-project-slot b)))
+                                       (ghostel-project-buffer-list)))
+                        (sorted (sort slots
+                                      (lambda (a b)
+                                        (let ((na (cdr a)) (nb (cdr b)))
+                                          (cond ((and na nb) (< na nb))
+                                                (na t)
+                                                (nb nil)
+                                                (t (string< (buffer-name (car a))
+                                                            (buffer-name (car b))))))))))
+                   ;; (DISPLAY . BUFFER-NAME): consult shows DISPLAY and
+                   ;; previews, selects and annotates BUFFER-NAME.
+                   (mapcar (lambda (slot)
+                             (let ((name (buffer-name (car slot))))
+                               (cons (concat (propertize
+                                              (format "%3s  " (or (cdr slot) "-"))
+                                              'face 'shadow)
+                                             name)
+                                     name)))
+                           sorted))))))))
 
 (use-package tabspaces
   :ensure t
