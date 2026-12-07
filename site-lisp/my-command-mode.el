@@ -78,25 +78,111 @@ Toggle the mode if ARG is nil. Enable the mode If ARG is zero or a positive numb
 
 (defvar my-command-mode-insert-cursor-color "white"
   "Cursor color while `my-command-mode' is off.
-While it is on, the cursor has its default color (the `cursor' face's spec).")
+While it is on, the cursor has its default color (the `cursor' face's spec
+on GUI frames, or the terminal default via OSC 112 on TTY frames).")
 
-(defun my-command-mode-update-cursor-color (&optional frame)
-  "Color FRAME's cursor by `my-command-mode' in its selected window's buffer.
-The cursor color is per frame, not per buffer, so this runs whenever the
-mode toggles in the visible buffer or the window/buffer selection changes."
-  (let* ((frame (if (framep frame) frame (selected-frame)))
-         (insert (with-current-buffer (window-buffer (frame-selected-window frame))
-                   (not (bound-and-true-p my-command-mode)))))
-    ;; Only touch the face on a state change, not on every window switch.
-    (unless (eq insert (frame-parameter frame 'my-command-mode--insert-cursor))
-      (set-frame-parameter frame 'my-command-mode--insert-cursor insert)
-      (if insert
-          (set-face-background 'cursor my-command-mode-insert-cursor-color frame)
-        ;; Back to the default: recompute the face from its theme/defface spec.
-        (face-spec-recalc 'cursor frame)))))
+(defvar my-command-mode-tty-cursor-sequence "\e[0 q"
+  "DECSCUSR sequence for `my-command-mode' on TTY frames (terminal default).")
 
-(add-hook 'window-selection-change-functions #'my-command-mode-update-cursor-color)
-(add-hook 'window-buffer-change-functions #'my-command-mode-update-cursor-color)
+(defvar my-command-mode-tty-insert-cursor-sequence "\e[5 q"
+  "DECSCUSR sequence while `my-command-mode' is off on TTY frames (blinking bar).")
+
+(defun my-command-mode--tty-color-hex (color frame)
+  "Convert COLOR to `#rrggbb' for OSC 12, falling back to COLOR itself."
+  (let ((rgb (or (tty-color-standard-values color)
+                 (color-values color frame))))
+    (if rgb
+        (apply #'format "#%02x%02x%02x" (mapcar (lambda (c) (ash c -8)) rgb))
+      color)))
+
+(defun my-command-mode--resolve-frame (&optional frame-or-window)
+  "Return the frame for FRAME-OR-WINDOW, defaulting to `selected-frame'."
+  (cond
+   ((framep frame-or-window) frame-or-window)
+   ((windowp frame-or-window) (window-frame frame-or-window))
+   (t (selected-frame))))
+
+(defun my-command-mode-update-cursor (&optional frame-or-window)
+  "Update cursor appearance for `my-command-mode' in FRAME-OR-WINDOW.
+On GUI frames this colors the `cursor' face; on TTY frames it sends
+DECSCUSR cursor-shape and OSC 12/112 cursor-color escape sequences."
+  (let* ((frame (my-command-mode--resolve-frame frame-or-window))
+         (state (when (frame-live-p frame)
+                  (with-current-buffer (window-buffer (frame-selected-window frame))
+                    (if (bound-and-true-p my-command-mode) 'command 'insert)))))
+    ;; Only touch the face or terminal on a state change, not on every window switch.
+    (when (and state (not (eq state (frame-parameter frame 'my-command-mode--cursor-state))))
+      (set-frame-parameter frame 'my-command-mode--cursor-state state)
+      (cond
+       ((display-graphic-p frame)
+        (if (eq state 'insert)
+            (set-face-background 'cursor my-command-mode-insert-cursor-color frame)
+          ;; Back to the default: recompute the face from its theme/defface spec.
+          (face-spec-recalc 'cursor frame)))
+       ((and (not noninteractive) (eq (framep frame) t))
+        (send-string-to-terminal
+         (if (eq state 'insert)
+             (concat my-command-mode-tty-insert-cursor-sequence
+                     "\e]12;"
+                     (my-command-mode--tty-color-hex my-command-mode-insert-cursor-color frame)
+                     "\e\\")
+           (concat my-command-mode-tty-cursor-sequence "\e]112\e\\"))
+         frame))))))
+
+(defun my-command-mode--tty-reset-cursor (&optional terminal)
+  "Reset TTY cursor shape and color to terminal defaults on TERMINAL."
+  (let ((target (or terminal (selected-frame))))
+    (when (and (not noninteractive) (eq (terminal-live-p target) t))
+      (when (framep target)
+        (set-frame-parameter target 'my-command-mode--cursor-state nil))
+      (send-string-to-terminal
+       (concat my-command-mode-tty-cursor-sequence "\e]112\e\\")
+       target))))
+
+(defun my-command-mode--tty-reset-all-cursors ()
+  "Reset TTY cursor shape on all live TTY terminals."
+  (dolist (term (terminal-list))
+    (my-command-mode--tty-reset-cursor term)))
+
+(defun my-command-mode--tty-resume-cursor ()
+  "Reapply `my-command-mode' cursor state after resuming from suspend."
+  (let ((frame (selected-frame)))
+    (when (frame-live-p frame)
+      (set-frame-parameter frame 'my-command-mode--cursor-state nil)
+      (my-command-mode-update-cursor frame))))
+
+(add-hook 'window-selection-change-functions #'my-command-mode-update-cursor)
+(add-hook 'window-buffer-change-functions #'my-command-mode-update-cursor)
+(add-hook 'after-make-frame-functions #'my-command-mode-update-cursor)
+(add-hook 'tty-setup-hook #'my-command-mode-update-cursor)
+(add-hook 'emacs-startup-hook #'my-command-mode-update-cursor)
+(add-hook 'suspend-hook #'my-command-mode--tty-reset-cursor)
+(add-hook 'suspend-resume-hook #'my-command-mode--tty-resume-cursor)
+(add-hook 'delete-terminal-functions #'my-command-mode--tty-reset-cursor)
+(add-hook 'kill-emacs-hook #'my-command-mode--tty-reset-all-cursors)
+
+(defvar hl-line-face)
+
+(defun my-command-mode--hl-line-fix-eob (overlay)
+  "Extend `hl-line' OVERLAY on an empty or newline-less final line.
+At end-of-buffer without a trailing newline, `hl-line-move' produces a
+zero-length overlay (empty line) or an overlay with no newline for
+`:extend' to act on.  Attach a right-aligned `after-string' with
+`hl-line-face' so the line still highlights across the window."
+  (when (eq (overlay-buffer overlay) (current-buffer))
+    (let ((b (overlay-start overlay))
+          (e (overlay-end overlay)))
+      (overlay-put
+       overlay 'after-string
+       (when (and b e (= e (point-max))
+                  (or (= b e) (not (eq (char-before e) ?\n))))
+         (propertize " "
+                     'face hl-line-face
+                     'cursor 1
+                     'display '(space :align-to right)))))))
+
+(with-eval-after-load 'hl-line
+  (advice-add 'hl-line-move :after #'my-command-mode--hl-line-fix-eob))
 
 ;;;###autoload
 (define-minor-mode my-command-mode "My command mode for modal editing"
@@ -109,6 +195,6 @@ mode toggles in the visible buffer or the window/buffer selection changes."
     (hl-line-mode -1))
   (setq-local cursor-type (my-command-mode-current-cursor-type))
   (when (eq (current-buffer) (window-buffer (selected-window)))
-    (my-command-mode-update-cursor-color)))
+    (my-command-mode-update-cursor)))
 
 (provide 'my-command-mode)
