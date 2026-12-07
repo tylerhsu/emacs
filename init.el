@@ -1172,6 +1172,12 @@ an Emacs that never loaded it (say, one opened as $EDITOR) can't overwrite it."
   ; Don't want any backup files
   (setq make-backup-files nil)
 
+  ;; Terminal mouse support, right-click context menus, and OSC 52 clipboard copy
+  (unless (display-graphic-p)
+    (xterm-mouse-mode 1))
+  (context-menu-mode 1)
+  (setq xterm-extra-capabilities '(modifyOtherKeys setSelection))
+
   ; Enable completion-preview-mode (causes gray text to appear after point when autocompleting).
   ;; (global-completion-preview-mode)
 
