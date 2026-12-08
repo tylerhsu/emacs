@@ -76,90 +76,37 @@ Toggle the mode if ARG is nil. Enable the mode If ARG is zero or a positive numb
   "The `cursor-type' for the current state of `my-command-mode'."
   (if my-command-mode my-command-mode-cursor-type my-command-mode-insert-cursor-type))
 
-(defvar my-command-mode-insert-cursor-color "white"
-  "Cursor color while `my-command-mode' is off.
-While it is on, the cursor has its default color (the `cursor' face's spec
-on GUI frames, or the terminal default via OSC 112 on TTY frames).")
-
-(defvar my-command-mode-tty-cursor-sequence "\e[0 q"
-  "DECSCUSR sequence for `my-command-mode' on TTY frames (terminal default).")
-
-(defvar my-command-mode-tty-insert-cursor-sequence "\e[5 q"
-  "DECSCUSR sequence while `my-command-mode' is off on TTY frames (blinking bar).")
-
-(defun my-command-mode--tty-color-hex (color frame)
-  "Convert COLOR to `#rrggbb' for OSC 12, falling back to COLOR itself."
-  (let ((rgb (or (tty-color-standard-values color)
-                 (color-values color frame))))
-    (if rgb
-        (apply #'format "#%02x%02x%02x" (mapcar (lambda (c) (ash c -8)) rgb))
-      color)))
-
-(defun my-command-mode--resolve-frame (&optional frame-or-window)
-  "Return the frame for FRAME-OR-WINDOW, defaulting to `selected-frame'."
-  (cond
-   ((framep frame-or-window) frame-or-window)
-   ((windowp frame-or-window) (window-frame frame-or-window))
-   (t (selected-frame))))
-
-(defun my-command-mode-update-cursor (&optional frame-or-window)
-  "Update cursor appearance for `my-command-mode' in FRAME-OR-WINDOW.
-On GUI frames this colors the `cursor' face; on TTY frames it sends
-DECSCUSR cursor-shape and OSC 12/112 cursor-color escape sequences."
-  (let* ((frame (my-command-mode--resolve-frame frame-or-window))
-         (state (when (frame-live-p frame)
-                  (with-current-buffer (window-buffer (frame-selected-window frame))
-                    (if (bound-and-true-p my-command-mode) 'command 'insert)))))
-    ;; Only touch the face or terminal on a state change, not on every window switch.
-    (when (and state (not (eq state (frame-parameter frame 'my-command-mode--cursor-state))))
-      (set-frame-parameter frame 'my-command-mode--cursor-state state)
-      (cond
-       ((display-graphic-p frame)
-        (if (eq state 'insert)
-            (set-face-background 'cursor my-command-mode-insert-cursor-color frame)
-          ;; Back to the default: recompute the face from its theme/defface spec.
-          (face-spec-recalc 'cursor frame)))
-       ((and (not noninteractive) (eq (framep frame) t))
-        (send-string-to-terminal
-         (if (eq state 'insert)
-             (concat my-command-mode-tty-insert-cursor-sequence
-                     "\e]12;"
-                     (my-command-mode--tty-color-hex my-command-mode-insert-cursor-color frame)
-                     "\e\\")
-           (concat my-command-mode-tty-cursor-sequence "\e]112\e\\"))
-         frame))))))
+(defun my-command-mode--tty-update-cursor (&optional frame-or-window)
+  "Update TTY cursor shape (DECSCUSR) for `my-command-mode'."
+  (let ((frame (cond ((framep frame-or-window) frame-or-window)
+                     ((windowp frame-or-window) (window-frame frame-or-window))
+                     (t (selected-frame)))))
+    (when (and (not noninteractive) (frame-live-p frame) (eq (framep frame) t))
+      (let ((state (with-current-buffer (window-buffer (frame-selected-window frame))
+                     (if (bound-and-true-p my-command-mode) 'command 'insert))))
+        (unless (eq state (frame-parameter frame 'my-command-mode--cursor-state))
+          (set-frame-parameter frame 'my-command-mode--cursor-state state)
+          (send-string-to-terminal (if (eq state 'insert) "\e[5 q" "\e[0 q") frame))))))
 
 (defun my-command-mode--tty-reset-cursor (&optional terminal)
-  "Reset TTY cursor shape and color to terminal defaults on TERMINAL."
-  (let ((target (or terminal (selected-frame))))
-    (when (and (not noninteractive) (eq (terminal-live-p target) t))
-      (when (framep target)
-        (set-frame-parameter target 'my-command-mode--cursor-state nil))
-      (send-string-to-terminal
-       (concat my-command-mode-tty-cursor-sequence "\e]112\e\\")
-       target))))
+  "Reset TTY cursor shape to terminal default on TERMINAL (or all TTYs)."
+  (unless noninteractive
+    (dolist (target (if terminal (list terminal) (terminal-list)))
+      (when (eq (terminal-live-p target) t)
+        (send-string-to-terminal "\e[0 q" target)))))
 
-(defun my-command-mode--tty-reset-all-cursors ()
-  "Reset TTY cursor shape on all live TTY terminals."
-  (dolist (term (terminal-list))
-    (my-command-mode--tty-reset-cursor term)))
-
-(defun my-command-mode--tty-resume-cursor ()
-  "Reapply `my-command-mode' cursor state after resuming from suspend."
-  (let ((frame (selected-frame)))
-    (when (frame-live-p frame)
-      (set-frame-parameter frame 'my-command-mode--cursor-state nil)
-      (my-command-mode-update-cursor frame))))
-
-(add-hook 'window-selection-change-functions #'my-command-mode-update-cursor)
-(add-hook 'window-buffer-change-functions #'my-command-mode-update-cursor)
-(add-hook 'after-make-frame-functions #'my-command-mode-update-cursor)
-(add-hook 'tty-setup-hook #'my-command-mode-update-cursor)
-(add-hook 'emacs-startup-hook #'my-command-mode-update-cursor)
-(add-hook 'suspend-hook #'my-command-mode--tty-reset-cursor)
-(add-hook 'suspend-resume-hook #'my-command-mode--tty-resume-cursor)
-(add-hook 'delete-terminal-functions #'my-command-mode--tty-reset-cursor)
-(add-hook 'kill-emacs-hook #'my-command-mode--tty-reset-all-cursors)
+(dolist (hook '(window-selection-change-functions
+                window-buffer-change-functions
+                after-make-frame-functions
+                tty-setup-hook
+                emacs-startup-hook))
+  (add-hook hook #'my-command-mode--tty-update-cursor))
+(add-hook 'suspend-resume-hook
+          (lambda ()
+            (set-frame-parameter (selected-frame) 'my-command-mode--cursor-state nil)
+            (my-command-mode--tty-update-cursor)))
+(dolist (hook '(suspend-hook delete-terminal-functions kill-emacs-hook))
+  (add-hook hook #'my-command-mode--tty-reset-cursor))
 
 (defvar hl-line-face)
 
@@ -195,6 +142,6 @@ zero-length overlay (empty line) or an overlay with no newline for
     (hl-line-mode -1))
   (setq-local cursor-type (my-command-mode-current-cursor-type))
   (when (eq (current-buffer) (window-buffer (selected-window)))
-    (my-command-mode-update-cursor)))
+    (my-command-mode--tty-update-cursor)))
 
 (provide 'my-command-mode)
