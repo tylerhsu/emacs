@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Antigravity PreToolUse hook: set BypassSandbox=true for standalone `rex` commands."""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import sys
+
+ENV_ASSIGN_RE = re.compile(r"^REX_[A-Z0-9_]+=.*$")
+UNQUOTED_DISALLOWED = frozenset(";|&<>()\n\r`")
+
+
+def has_shell_metachars(cmd: str) -> bool:
+    """Return True if cmd contains unquoted control/redirection ops or command substitution."""
+    in_single = False
+    in_double = False
+    escaped = False
+    n = len(cmd)
+    i = 0
+
+    while i < n:
+        ch = cmd[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+
+        if in_single:
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+
+        if ch == "\\":
+            escaped = True
+            i += 1
+            continue
+
+        if in_double:
+            if ch == '"':
+                in_double = False
+            elif ch == "`":
+                return True
+            elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+                return True
+            i += 1
+            continue
+
+        # Unquoted context
+        if ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch in UNQUOTED_DISALLOWED:
+            return True
+        elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+            return True
+        i += 1
+
+    # Reject unbalanced quotes or trailing backslash
+    return in_single or in_double or escaped
+
+
+def is_standalone_rex_command(cmd: str) -> bool:
+    cmd = cmd.strip()
+    if not cmd or has_shell_metachars(cmd):
+        return False
+
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        return False
+
+    idx = 0
+    while idx < len(tokens) and ENV_ASSIGN_RE.match(tokens[idx]):
+        idx += 1
+
+    return idx < len(tokens) and tokens[idx] == "rex"
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        print(json.dumps({"decision": "allow"}))
+        return 0
+
+    tool_call = payload.get("toolCall") or {}
+    args = tool_call.get("args") or {}
+    cmd = args.get("CommandLine")
+    already_bypassed = bool(args.get("BypassSandbox"))
+
+    if isinstance(cmd, str) and not already_bypassed and is_standalone_rex_command(cmd):
+        print(
+            json.dumps(
+                {
+                    "decision": "allow",
+                    "overwrite": {"BypassSandbox": True},
+                }
+            )
+        )
+    else:
+        print(json.dumps({"decision": "allow"}))
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Rex-conditional SessionStart hook announcing block-scoped Emacs servers.
+
+When running inside Rex (REX_BLOCK or REX_SERVER set):
+- `--agy`: emits Antigravity `SessionStart` JSON with the `[rex-emacs]` note.
+- `--claude`: emits the same `[rex-emacs]` note as plain text.
+
+Outside Rex, emits `{}` (`--agy`) or nothing (`--claude`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+
+REX_EMACS_NOTE = """\
+[rex-emacs] Terminal Emacs tabs in Rex run a block-scoped Emacs server (configured in ~/.emacs.d/init.el), separate from GUI Emacs's default "server" socket:
+- Socket name for a Rex block: `rex-<sha1(block_id)[:12]>` — e.g. `server="rex-$(printf '%s' "$BLOCK_ID" | shasum | cut -c1-12)"`.
+- Find an open Emacs tab in this Rex session: list blocks with `rex block ls --json` and inspect each via `rex block call process -b <block_id>` (check `foreground` or `ancestors` for `emacs*`).
+- Prefer `emacsclient` over sending raw keystrokes:
+  - Open file: `emacsclient -n -s "$server" /path/to/file` then `rex focus "$BLOCK_ID"`
+  - Eval Elisp: `emacsclient -s "$server" -e '(...)'`
+  - If no Emacs tab is open (or an older tab has no socket yet), launch one with `rex run --label emacs -- emacs /path/to/file`."""
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Rex block-scoped Emacs server SessionStart hook")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--agy", action="store_true", help="Emit Antigravity SessionStart JSON.")
+    mode.add_argument("--claude", action="store_true", help="Emit Claude Code plain-text hook output.")
+    args = parser.parse_args(argv)
+
+    if not sys.stdin.isatty():
+        try:
+            sys.stdin.read()
+        except OSError:
+            pass
+
+    if not (os.environ.get("REX_BLOCK") or os.environ.get("REX_SERVER")):
+        if args.agy:
+            print("{}")
+        return 0
+
+    if args.agy:
+        payload = {
+            "injectSteps": [
+                {
+                    "systemMessage": {
+                        "systemMessage": REX_EMACS_NOTE,
+                    }
+                }
+            ]
+        }
+        print(json.dumps(payload))
+    else:
+        print(REX_EMACS_NOTE)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

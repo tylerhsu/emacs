@@ -394,7 +394,8 @@ Git repos nested in REPO are listed the same way, even ones REPO ignores."
   :mode "Dockerfile")
 
 (use-package markdown-mode
-  :ensure t)
+  :ensure t
+  :hook (markdown-mode . visual-line-mode))
 
 (use-package expand-region
   :ensure t
@@ -956,11 +957,16 @@ entry waits until the terminal is there; TRIES counts the attempts."
   (with-eval-after-load 'project
     (add-to-list 'project-kill-buffer-conditions '(derived-mode . ghostel-mode))))
 
-;; Let emacsclient (e.g. $EDITOR in ghostel) reach this Emacs.  GUI only, so a
-;; terminal Emacs (say, one opened as $EDITOR) doesn't take the server.
+;; Let emacsclient reach GUI Emacs on the default server socket, and let
+;; terminal Emacs instances inside Rex expose a block-scoped server socket
+;; (without taking the default socket or running for nested $EDITOR sessions).
 (use-package server
-  :if (display-graphic-p)
+  :if (or (display-graphic-p)
+          (and (getenv "REX_BLOCK") (not (getenv "INSIDE_EMACS"))))
   :config
+  (unless (display-graphic-p)
+    (setq server-name
+          (concat "rex-" (substring (sha1 (getenv "REX_BLOCK")) 0 12))))
   (unless (server-running-p) (server-start)))
 
 (use-package ghostel-project
